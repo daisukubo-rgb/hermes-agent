@@ -356,17 +356,29 @@ class TestSendRouting:
         assert not result.success
         assert "network" in result.error
 
-    def test_send_pending_button_caches_response(self, adapter):
+    def test_send_pending_button_pushes_final_response_and_marks_delivered(self, adapter):
         # Simulate that the slow-LLM postback button has fired.
         rid = adapter._cache.register_pending("Uchat")
         adapter._pending_buttons["Uchat"] = rid
         result = asyncio.run(adapter.send("Uchat", "the answer"))
         assert result.success
-        # Response must have been cached, not pushed/replied.
+        # The final answer is visible without requiring the user to tap the
+        # interim postback button; the cache records that it was delivered.
         adapter._client.reply.assert_not_called()
-        adapter._client.push.assert_not_called()
+        adapter._client.push.assert_called_once()
+        assert adapter._cache.get(rid).state is State.DELIVERED
+        assert adapter._cache.get(rid).payload == "the answer"
+        assert "Uchat" not in adapter._pending_buttons
+
+    def test_send_pending_button_keeps_cached_answer_when_push_fails(self, adapter):
+        rid = adapter._cache.register_pending("Uchat")
+        adapter._pending_buttons["Uchat"] = rid
+        adapter._client.push.side_effect = RuntimeError("network")
+        result = asyncio.run(adapter.send("Uchat", "the answer"))
+        assert not result.success
         assert adapter._cache.get(rid).state is State.READY
         assert adapter._cache.get(rid).payload == "the answer"
+        assert adapter._pending_buttons["Uchat"] == rid
 
     def test_send_system_bypass_skips_postback_cache(self, adapter):
         # Even with a pending button, system busy-acks must surface visibly.
