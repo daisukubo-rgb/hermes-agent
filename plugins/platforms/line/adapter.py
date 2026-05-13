@@ -1078,12 +1078,21 @@ class LineAdapter(BasePlatformAdapter):
         if _is_system_bypass(content):
             return await self._send_text_chunks(chat_id, content, force_push=False)
 
-        # If the chat has a PENDING postback button outstanding, route the
-        # response into the cache for the user to fetch via tap.
+        # If the chat has a PENDING postback button outstanding, keep the
+        # cached answer for the button but also push the final response
+        # proactively.  LINE users often read the interim "Get answer" bubble
+        # as "the bot stopped replying" when the final answer only becomes
+        # visible after a tap.  Auto-pushing the ready payload preserves the
+        # postback fallback for transient push failures while making normal
+        # completion visible without extra user action.
         pending_rid = self._pending_buttons.get(chat_id)
         if pending_rid:
             self._cache.set_ready(pending_rid, content)
-            return SendResult(success=True, message_id=pending_rid)
+            result = await self._send_text_chunks(chat_id, content, force_push=True)
+            if result.success:
+                self._cache.mark_delivered(pending_rid)
+                self._pending_buttons.pop(chat_id, None)
+            return result
 
         return await self._send_text_chunks(chat_id, content, force_push=False)
 
